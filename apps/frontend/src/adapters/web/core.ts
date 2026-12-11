@@ -407,6 +407,22 @@ export const COMMANDS: CommandMap = {
     method: "POST",
     path: "/connect/device/cancel-snapshot",
   },
+  device_sync_set_paused: {
+    method: "POST",
+    path: "/connect/device/set-paused",
+  },
+  device_sync_retry_unresolved: {
+    method: "POST",
+    path: "/connect/device/retry-unresolved",
+  },
+  device_sync_dismiss_unresolved: {
+    method: "POST",
+    path: "/connect/device/dismiss-unresolved",
+  },
+  device_sync_get_report: {
+    method: "GET",
+    path: "/connect/device/report",
+  },
   // Net Worth
   get_net_worth: { method: "GET", path: "/net-worth" },
   get_net_worth_history: { method: "GET", path: "/net-worth/history" },
@@ -2015,7 +2031,15 @@ export const invoke = async <T>(command: string, payload?: Record<string, unknow
     case "enable_device_sync":
     case "clear_device_sync_data":
     case "reinitialize_device_sync":
+    case "device_sync_retry_unresolved":
+    case "device_sync_dismiss_unresolved":
+    case "device_sync_get_report":
       break;
+    case "device_sync_set_paused": {
+      const { paused } = (payload ?? {}) as { paused: boolean };
+      body = JSON.stringify({ paused });
+      break;
+    }
     case "get_import_runs":
     case "get_data_import_runs": {
       const { runType, limit, offset } = (payload ?? {}) as {
