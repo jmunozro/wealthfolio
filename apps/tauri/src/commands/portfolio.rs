@@ -20,7 +20,7 @@ use wealthfolio_core::{
         account_supports_portfolio_scope, account_supports_purpose, Account, AccountPurpose,
         TrackingMode,
     },
-    allocation::{AllocationHoldings, PortfolioAllocations},
+    allocation::{AllocationHoldings, HoldingTypeFilter, PortfolioAllocations},
     health::HealthServiceTrait,
     holdings::{Holding, HoldingsListResponse, HoldingsScope, RealizedSales},
     income::IncomeSummary,
@@ -399,6 +399,7 @@ pub async fn get_asset_lots(
 pub async fn get_portfolio_allocations(
     state: ProfileAccess,
     filter: AccountScopeInput,
+    holding_types: Option<HoldingTypeFilter>,
 ) -> Result<PortfolioAllocations, String> {
     let context = state.context()?;
     let base_currency = context.get_base_currency();
@@ -408,13 +409,18 @@ pub async fn get_portfolio_allocations(
     if account_ids.len() == 1 {
         context
             .allocation_service()
-            .get_portfolio_allocations(&account_ids[0], &base_currency)
+            .get_portfolio_allocations(&account_ids[0], &base_currency, holding_types.as_ref())
             .await
             .map_err(|e| e.to_string())
     } else {
         context
             .allocation_service()
-            .get_portfolio_allocations_for_accounts(account_ids, &base_currency, &resolved.scope_id)
+            .get_portfolio_allocations_for_accounts(
+                account_ids,
+                &base_currency,
+                &resolved.scope_id,
+                holding_types.as_ref(),
+            )
             .await
             .map_err(|e| e.to_string())
     }
@@ -426,6 +432,7 @@ pub async fn get_holdings_by_allocation(
     filter: AccountScopeInput,
     taxonomy_id: String,
     category_id: String,
+    holding_types: Option<HoldingTypeFilter>,
 ) -> Result<AllocationHoldings, String> {
     let context = state.context()?;
     let base_currency = context.get_base_currency();
@@ -435,7 +442,13 @@ pub async fn get_holdings_by_allocation(
     if account_ids.len() == 1 {
         context
             .allocation_service()
-            .get_holdings_by_allocation(&account_ids[0], &base_currency, &taxonomy_id, &category_id)
+            .get_holdings_by_allocation(
+                &account_ids[0],
+                &base_currency,
+                &taxonomy_id,
+                &category_id,
+                holding_types.as_ref(),
+            )
             .await
             .map_err(|e| e.to_string())
     } else {
@@ -447,6 +460,7 @@ pub async fn get_holdings_by_allocation(
                 &taxonomy_id,
                 &category_id,
                 &resolved.scope_id,
+                holding_types.as_ref(),
             )
             .await
             .map_err(|e| e.to_string())
