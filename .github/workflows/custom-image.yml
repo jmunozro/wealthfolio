@@ -1,0 +1,69 @@
+name: Custom image
+
+# Builds the self-hosted image from the custom/deploy integration branch
+# (upstream release + the open PRs) with upstream's own Dockerfile and pushes
+# ghcr.io/<owner>/wealthfolio:<short sha>. Fork-only; not meant for upstream.
+
+on:
+  push:
+    branches: ["custom/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Image tags
+        id: tags
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/wealthfolio"
+          short="${GITHUB_SHA::9}"
+          branch="${GITHUB_REF_NAME//\//-}"
+          {
+            echo "image=$image"
+            echo "short=$short"
+            echo "tags<<EOF"
+            echo "$image:$short"
+            echo "$image:$branch"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push (linux/amd64)
+        id: build
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          # Upstream's warmed third-party Rust dependency layers (public, read-only).
+          cache-from: |
+            type=registry,ref=ghcr.io/wealthfolio/wealthfolio-build-cache:deps-amd64
+            type=gha
+          cache-to: type=gha,mode=max
+      - name: Summary
+        run: |
+          echo "Image: ${{ steps.tags.outputs.image }}:${{ steps.tags.outputs.short }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Digest: ${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Pinned: ${{ steps.tags.outputs.image }}@${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
