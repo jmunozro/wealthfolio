@@ -10,6 +10,7 @@ use crate::activities::{
 };
 use crate::fx::currency::{normalize_amount, normalize_currency_code};
 use crate::fx::currency_converter::CurrencyConverter;
+use crate::lots::LotDisposal;
 use crate::portfolio::snapshot::{AccountStateSnapshot, Position};
 use crate::utils::time_utils::{activity_date_in_tz, parse_user_timezone_or_default};
 
@@ -250,6 +251,19 @@ pub(super) fn apply_history(
         })
         .map(|a| a.id.as_str())
         .collect();
+    // Grouped once: an account can hold thousands of closed positions, and
+    // each would otherwise scan every disposal.
+    let mut disposals: HashMap<&str, Vec<&LotDisposal>> = HashMap::new();
+    for disposal in read
+        .disposals
+        .iter()
+        .filter(|d| d.account_id == account_id && trades.contains(d.disposal_activity_id.as_str()))
+    {
+        disposals
+            .entry(disposal.asset_id.as_str())
+            .or_default()
+            .push(disposal);
+    }
     for holding in holdings {
         if holding.holding_type == HoldingType::Cash {
             holding.income = Some(MonetaryValue::zero());
@@ -263,11 +277,7 @@ pub(super) fn apply_history(
         let mut realized = MonetaryValue::zero();
         let mut disposed = MonetaryValue::zero();
         let mut has_disposals = false;
-        for disposal in read.disposals.iter().filter(|d| {
-            d.account_id == account_id
-                && d.asset_id == asset_id
-                && trades.contains(d.disposal_activity_id.as_str())
-        }) {
+        for disposal in disposals.get(asset_id).into_iter().flatten() {
             has_disposals = true;
             let local_profit = disposal.realized_pnl.parse().ok();
             let local_cost = disposal.cost_basis.parse().ok();
