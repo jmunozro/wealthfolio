@@ -17,6 +17,7 @@ import {
   logger,
   updatePortfolio,
   updatePortfolioOnLoad,
+  waitForEventStream,
 } from "@/adapters";
 import { usePortfolioSyncOptional } from "@/context/portfolio-sync-context";
 import {
@@ -83,7 +84,13 @@ function getSyncSkips(payload?: MarketSyncCompletePayload | null): [string, stri
 }
 
 const useGlobalEventListener = () => {
-  usePortfolioResumeCheck();
+  // Everything on screen was read after this: the page opened, or last refreshed.
+  const readSinceRef = useRef(performance.timeOrigin);
+  usePortfolioResumeCheck(() => {
+    // Other clients may have changed what no portfolio job covers, such as names:
+    // refresh after the update even if it had nothing to do.
+    readSinceRef.current = 0;
+  });
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -118,8 +125,6 @@ const useGlobalEventListener = () => {
     let cleanupFn: (() => void) | undefined;
     let portfolioUpdateRunning = false;
     let dayAdvanceRequested = false;
-    // Everything on screen was read after this: the page opened, or last refreshed.
-    let readSince = performance.timeOrigin;
     setAreListenersReady(false);
 
     const handleMarketSyncStart = () => {
@@ -272,8 +277,8 @@ const useGlobalEventListener = () => {
       }
       const now = Date.now();
       const unchangedForMs = event.payload?.unchangedForMs;
-      if (unchangedForMs !== undefined && now - unchangedForMs < readSince) return;
-      readSince = now;
+      if (unchangedForMs !== undefined && now - unchangedForMs < readSinceRef.current) return;
+      readSinceRef.current = now;
       // Invalidation reuses an in-flight first read. Discard it first so a late
       // pending response cannot swallow the only post-calculation refresh.
       void queryClientRef.current.cancelQueries({
@@ -602,6 +607,8 @@ const useGlobalEventListener = () => {
       // plus a rebuild of whatever is stale). Its progress arrives through the
       // events registered above, so nothing is missed.
       portfolioUpdateRunning = true;
+      await waitForEventStream();
+      if (!isMounted) return;
       updatePortfolioOnLoad().catch((error) => {
         portfolioUpdateRunning = false;
         logger.error("Failed to request the portfolio update: " + String(error));
@@ -628,7 +635,12 @@ const useGlobalEventListener = () => {
  *  the day may have moved: ask the backend for a portfolio update on return. */
 const RESUME_CHECK_AFTER_MS = 5 * 60 * 1000;
 
-export function usePortfolioResumeCheck() {
+export function usePortfolioResumeCheck(onResume: () => void) {
+  const onResumeRef = useRef(onResume);
+  useEffect(() => {
+    onResumeRef.current = onResume;
+  });
+
   useEffect(() => {
     let hiddenAt: number | null = null;
     const onVisibilityChange = () => {
@@ -639,9 +651,13 @@ export function usePortfolioResumeCheck() {
       const hiddenFor = hiddenAt === null ? 0 : Date.now() - hiddenAt;
       hiddenAt = null;
       if (hiddenFor >= RESUME_CHECK_AFTER_MS) {
-        updatePortfolioOnLoad().catch((error) => {
-          logger.error("Failed to request the portfolio update: " + String(error));
-        });
+        onResumeRef.current();
+        // The connection may have dropped while the page was hidden.
+        void waitForEventStream()
+          .then(updatePortfolioOnLoad)
+          .catch((error) => {
+            logger.error("Failed to request the portfolio update: " + String(error));
+          });
       }
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
