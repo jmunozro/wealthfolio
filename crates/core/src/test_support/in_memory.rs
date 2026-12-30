@@ -1174,6 +1174,10 @@ impl LotRepositoryTrait for InMemoryLotRepository {
 pub struct InMemoryQuoteService {
     quotes_by_asset: RwLock<HashMap<String, Vec<Quote>>>,
     assets: HashMap<String, Asset>,
+    /// Market syncs asked for; each succeeds without fetching anything.
+    pub syncs: std::sync::atomic::AtomicUsize,
+    /// What each of those syncs reports.
+    pub sync_result: RwLock<SyncResult>,
 }
 
 impl InMemoryQuoteService {
@@ -1209,6 +1213,8 @@ impl InMemoryQuoteService {
                 .into_iter()
                 .map(|asset| (asset.id.clone(), asset))
                 .collect(),
+            syncs: Default::default(),
+            sync_result: Default::default(),
         };
         service.add_quotes(quotes);
         service
@@ -1525,7 +1531,9 @@ impl QuoteServiceTrait for InMemoryQuoteService {
     }
 
     async fn sync(&self, _mode: SyncMode, _asset_ids: Option<Vec<String>>) -> Result<SyncResult> {
-        not_needed!("QuoteServiceTrait::sync")
+        self.syncs
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(self.sync_result.read().unwrap().clone())
     }
 
     async fn resync(&self, _asset_ids: Option<Vec<String>>) -> Result<SyncResult> {
