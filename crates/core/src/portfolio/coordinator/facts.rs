@@ -85,8 +85,18 @@ impl FactSources {
         Ok((closure, activities))
     }
 
+    /// Every stored FX observation.
+    pub fn raw_fx_rates(&self) -> Result<Vec<RawFxRate>> {
+        Ok(self
+            .fx_rates
+            .get_historical_exchange_rates()?
+            .iter()
+            .map(raw_fx_rate)
+            .collect())
+    }
+
     /// Facts for the read path (`measure`): the scope's transfer closure,
-    /// every FX observation, and quotes only where security-transfer legs
+    /// the FX observations given (`raw_fx_rates`), and quotes only where security-transfer legs
     /// are priced. Holdings valuations are stored, so of a holdings account's
     /// observed snapshots only the first on or before `as_of` is read: it
     /// tells whether the account has started (P-IDLE, P-STRICT).
@@ -96,6 +106,7 @@ impl FactSources {
         base_currency: &str,
         timezone: &str,
         as_of: NaiveDate,
+        fx_rates: Vec<RawFxRate>,
     ) -> Result<RawFacts> {
         let all_accounts = self.accounts.list(None, None, None)?;
         let requested: BTreeSet<&str> = account_ids.iter().map(String::as_str).collect();
@@ -190,12 +201,7 @@ impl FactSources {
                 .map(raw_activity)
                 .collect(),
             quotes,
-            fx_rates: self
-                .fx_rates
-                .get_historical_exchange_rates()?
-                .iter()
-                .map(raw_fx_rate)
-                .collect(),
+            fx_rates,
             observed_snapshots,
         })
     }
@@ -230,14 +236,8 @@ impl FactSources {
 
     /// The FX pairs whose two directions disagree in the stored rates.
     pub fn fx_conflicts(&self) -> Result<Vec<engine::FxConflict>> {
-        let rates = self
-            .fx_rates
-            .get_historical_exchange_rates()?
-            .iter()
-            .map(raw_fx_rate)
-            .collect();
         Ok(engine::fx_conflicts(&engine::normalize_fx_rates(
-            rates,
+            self.raw_fx_rates()?,
             &mut Vec::new(),
         )))
     }

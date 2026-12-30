@@ -45,6 +45,13 @@ pub trait PerformanceServiceTrait: Send + Sync {
         ))
     }
 
+    /// This service with what every scope of one batch reads alike already
+    /// loaded. For that batch only: it does not see later changes. `None`
+    /// when there is nothing to share.
+    async fn for_batch(&self) -> Option<Arc<dyn PerformanceServiceTrait>> {
+        None
+    }
+
     async fn calculate_performance_history(
         &self,
         item_type: &str,
@@ -132,20 +139,21 @@ struct PerformanceSummaryBatchScopeResult {
     timing: PerformanceSummaryScopeTiming,
 }
 
-pub async fn calculate_performance_summary_batch_for_accounts<T>(
-    performance_service: Arc<T>,
+pub async fn calculate_performance_summary_batch_for_accounts(
+    performance_service: Arc<dyn PerformanceServiceTrait>,
     scopes: Vec<PerformanceSummaryBatchScope>,
     accounts_by_id: HashMap<String, Account>,
     base_currency: String,
     start_date: Option<NaiveDate>,
     end_date: Option<NaiveDate>,
     profile: PerformanceSummaryProfile,
-) -> PerformanceSummaryBatchResult
-where
-    T: PerformanceServiceTrait + ?Sized + 'static,
-{
+) -> PerformanceSummaryBatchResult {
     let total_scope_count = scopes.len();
     let batch_start = Instant::now();
+    let performance_service = performance_service
+        .for_batch()
+        .await
+        .unwrap_or(performance_service);
     let mut results = HashMap::new();
     let mut scope_results = stream::iter(scopes.into_iter().enumerate())
         .map(|(scope_index, scope)| {
@@ -367,6 +375,8 @@ pub struct PerformanceService {
     valuations: Arc<dyn ValuationRepositoryTrait>,
     lots: Arc<dyn LotRepositoryTrait>,
     settings: Arc<dyn SettingsServiceTrait>,
+    /// The FX observations of a batch (`for_batch`); read per measure without.
+    batch_fx_rates: Option<Arc<Vec<engine::model::RawFxRate>>>,
 }
 
 impl PerformanceService {
@@ -387,6 +397,7 @@ impl PerformanceService {
             valuations,
             lots,
             settings,
+            batch_fx_rates: None,
         }
     }
 
@@ -557,12 +568,17 @@ impl PerformanceService {
             .as_deref()
             .unwrap_or(&settings.base_currency);
         let native = !same_currency(currency, &settings.base_currency);
-        let measured = rows::measure_engine(
+        let fx_rates = match &self.batch_fx_rates {
+            Some(rates) => rates.as_ref().clone(),
+            None => self.sources.raw_fx_rates()?,
+        };
+        let measured = rows::measure_engine_with_rates(
             &self.sources,
             account_ids,
             currency,
             &settings.timezone,
             settings.as_of,
+            fx_rates,
         )?;
 
         // A pending sale would combine its new realized gain with the old
@@ -1017,6 +1033,22 @@ pub fn from_kernel(result: engine::model::PerformanceResult) -> PerformanceResul
 
 #[async_trait]
 impl PerformanceServiceTrait for PerformanceService {
+    async fn for_batch(&self) -> Option<Arc<dyn PerformanceServiceTrait>> {
+        let sources = self.sources.clone();
+        let rates = blocking(move || sources.raw_fx_rates()).await;
+        match rates {
+            Ok(rates) => Some(Arc::new(Self {
+                batch_fx_rates: Some(Arc::new(rates)),
+                ..self.clone()
+            })),
+            // Each scope then reads them itself and reports its own failure.
+            Err(error) => {
+                warn!("Failed to read the exchange rates of a performance batch: {error}");
+                None
+            }
+        }
+    }
+
     async fn calculate_symbol_performance_replayed(
         &self,
         symbol: &str,

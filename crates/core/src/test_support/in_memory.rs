@@ -1631,12 +1631,18 @@ impl QuoteServiceTrait for InMemoryQuoteService {
 /// ladder (converter, inverse, latest-of-any-date fallback) is captured as is.
 pub struct InMemoryFxRepository {
     rates: RwLock<Vec<ExchangeRate>>,
+    /// How often the whole history was read.
+    pub history_reads: std::sync::atomic::AtomicUsize,
+    /// Makes the next read of the whole history fail.
+    pub fail_next_history_read: std::sync::atomic::AtomicBool,
 }
 
 impl InMemoryFxRepository {
     pub fn new(rates: Vec<ExchangeRate>) -> Self {
         let repository = Self {
             rates: RwLock::new(Vec::new()),
+            history_reads: Default::default(),
+            fail_next_history_read: Default::default(),
         };
         repository.add_rates(rates);
         repository
@@ -1691,6 +1697,11 @@ impl FxRepositoryTrait for InMemoryFxRepository {
     }
 
     fn get_historical_exchange_rates(&self) -> Result<Vec<ExchangeRate>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.history_reads.fetch_add(1, SeqCst);
+        if self.fail_next_history_read.swap(false, SeqCst) {
+            return Err(Error::Unexpected("exchange rates unavailable".to_string()));
+        }
         Ok(self.all_rates())
     }
 

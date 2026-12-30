@@ -805,7 +805,7 @@ fx_rates: [{from: USD, to: CAD, day: 2026-01-01, rate: 1.3}, {from: USD, to: CAD
         reporting_currency,
     };
     let batch = calculate_performance_summary_batch_for_accounts(
-        Arc::clone(&service),
+        service.clone(),
         vec![scope(Some(ReportingCurrency::Account)), scope(None)],
         HashMap::from([("acc".to_string(), account.clone())]),
         "CAD".to_string(),
@@ -849,7 +849,7 @@ fx_rates: [{from: USD, to: CAD, day: 2026-01-01, rate: 1.3}, {from: USD, to: CAD
         reporting_currency: Some(ReportingCurrency::Account),
     };
     let checked = calculate_performance_summary_batch_for_accounts(
-        Arc::clone(&service),
+        service.clone(),
         vec![in_own(&["acc", "acc"]), in_own(&["acc", "gone"])],
         HashMap::from([("acc".to_string(), account.clone())]),
         "CAD".to_string(),
@@ -869,7 +869,7 @@ fx_rates: [{from: USD, to: CAD, day: 2026-01-01, rate: 1.3}, {from: USD, to: CAD
     // batch says the same, so the dashboard can keep its last figure.
     h.store.mark(MarkerScope::Account("acc".into()), GENESIS);
     let pending = calculate_performance_summary_batch_for_accounts(
-        Arc::clone(&service),
+        service.clone(),
         vec![scope(Some(ReportingCurrency::Account)), scope(None)],
         HashMap::from([("acc".to_string(), account.clone())]),
         "CAD".to_string(),
@@ -907,4 +907,80 @@ fx_rates: [{from: USD, to: CAD, day: 2026-01-01, rate: 1.3}, {from: USD, to: CAD
         base_returns.twr.unavailable_reason_code.as_deref(),
         Some(crate::errors::ACCOUNT_PERFORMANCE_PENDING)
     );
+}
+
+// Every account of the dashboard read the whole FX history for itself.
+#[tokio::test]
+async fn a_summary_batch_reads_the_exchange_rates_once() {
+    use crate::portfolio::performance::{
+        calculate_performance_summary_batch_for_accounts, PerformanceService,
+        PerformanceSummaryBatchScope, PerformanceSummaryProfile,
+    };
+    use std::collections::HashMap;
+    use std::sync::atomic::Ordering::SeqCst;
+    let scenario: Scenario = serde_yaml::from_str(r#"
+id: BATCH-FX-READS
+title: Two USD accounts in a CAD portfolio
+policy: {base_currency: CAD, timezone: UTC, as_of: 2026-01-04}
+accounts: [{id: a, currency: USD}, {id: b, currency: USD}]
+assets: [{id: fund, quote_ccy: USD}]
+activities:
+  - {id: dep-a, account: a, type: DEPOSIT, date: 2026-01-01T09:00:00Z, amount: 100, currency: USD}
+  - {id: buy-a, account: a, type: BUY, asset: fund, date: 2026-01-01T10:00:00Z, currency: USD, quantity: 1, unit_price: 100, amount: 100}
+  - {id: dep-b, account: b, type: DEPOSIT, date: 2026-01-02T09:00:00Z, amount: 300, currency: USD}
+quotes: [{asset: fund, day: 2026-01-01, close: 100, currency: USD}, {asset: fund, day: 2026-01-03, close: 115, currency: USD}]
+fx_rates: [{from: USD, to: CAD, day: 2026-01-01, rate: 1.3}, {from: USD, to: CAD, day: 2026-01-03, rate: 1.4}]
+"#).unwrap();
+    let h = harness(scenario.facts()).await;
+    h.coordinator
+        .run_job(request(), &SilentObserver)
+        .await
+        .unwrap();
+    let service = Arc::new(PerformanceService::new(
+        h.base_currency.clone(),
+        h.timezone.clone(),
+        h.sources.clone(),
+        h.valuation_repo.clone(),
+        h.lot_repo.clone(),
+        Arc::new(InMemorySettings::default()),
+    ));
+    let accounts: HashMap<_, _> = ["a", "b"]
+        .map(|id| (id.to_string(), h.sources.accounts.get_by_id(id).unwrap()))
+        .into();
+    let batch = |ids: &[&str]| {
+        calculate_performance_summary_batch_for_accounts(
+            service.clone(),
+            ids.iter()
+                .map(|id| PerformanceSummaryBatchScope {
+                    account_ids: vec![id.to_string()],
+                    reporting_currency: None,
+                })
+                .collect(),
+            accounts.clone(),
+            "CAD".to_string(),
+            None,
+            None,
+            PerformanceSummaryProfile::Full,
+        )
+    };
+    let reads = || h.fx_repo.history_reads.swap(0, SeqCst);
+
+    reads();
+    let both = batch(&["a", "b"]).await;
+    assert_eq!(both.failed_scope_count, 0);
+    assert_eq!(reads(), 1);
+
+    // Each account gets what it gets when asked for alone.
+    for id in ["a", "b"] {
+        let key = format!("accounts:{id}");
+        assert_eq!(both.results[&key], batch(&[id]).await.results[&key]);
+        // Read anew: a batch never reuses an earlier one's rates.
+        assert_eq!(reads(), 1);
+    }
+
+    // Without the shared read, each account reads for itself.
+    h.fx_repo.fail_next_history_read.store(true, SeqCst);
+    let fallback = batch(&["a", "b"]).await;
+    assert_eq!(fallback.results, both.results);
+    assert_eq!(reads(), 3);
 }

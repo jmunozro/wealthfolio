@@ -160,7 +160,28 @@ pub fn measure_engine(
     timezone: &str,
     as_of: chrono::NaiveDate,
 ) -> crate::errors::Result<wealthfolio_portfolio_engine::Engine> {
-    let raw = sources.load_for_measure(account_ids, base_currency, timezone, as_of)?;
+    let fx_rates = sources.raw_fx_rates()?;
+    measure_engine_with_rates(
+        sources,
+        account_ids,
+        base_currency,
+        timezone,
+        as_of,
+        fx_rates,
+    )
+}
+
+/// `measure_engine` with the FX observations already read, for reads that
+/// build several engines.
+pub fn measure_engine_with_rates(
+    sources: &super::FactSources,
+    account_ids: &[String],
+    base_currency: &str,
+    timezone: &str,
+    as_of: chrono::NaiveDate,
+    fx_rates: Vec<wealthfolio_portfolio_engine::model::RawFxRate>,
+) -> crate::errors::Result<wealthfolio_portfolio_engine::Engine> {
+    let raw = sources.load_for_measure(account_ids, base_currency, timezone, as_of, fx_rates)?;
     Ok(wealthfolio_portfolio_engine::Engine::new(raw)?)
 }
 
