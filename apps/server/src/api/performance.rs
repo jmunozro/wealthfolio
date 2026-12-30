@@ -435,7 +435,7 @@ async fn get_performance_summaries(
         })
         .collect();
     let batch = calculate_performance_summary_batch_for_accounts(
-        Arc::clone(&state.performance_service),
+        state.performance_service.clone(),
         batch_scopes,
         accounts_by_id,
         base,
