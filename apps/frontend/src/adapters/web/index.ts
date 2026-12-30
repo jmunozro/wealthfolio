@@ -475,6 +475,7 @@ export {
   listenGoalSummariesUpdated,
   listenPortfolioUpdateError,
   listenPortfolioUpdateStart,
+  waitForEventStream,
 } from "./events";
 
 // File Dialogs (web-specific implementations)
